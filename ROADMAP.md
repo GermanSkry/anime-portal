@@ -17,20 +17,10 @@ The app has no responsive styling at all. Findings, plan and progress live in
 ## Deployment follow-ups
 
 Carried over from the first deployment (2026-11-18). None of these break
-anything today. CI-built images and deploy-on-merge, which were the largest
-item here, shipped on 2026-11-20.
-
-**Fix the certificate renewal hook.** acme.sh is configured with
-`reloadcmd = cd /opt/anime-portal && docker compose restart`, but nginx serves
-the certificate, not the containers. At renewal nginx would keep serving the
-old one. The cert runs to 16 Feb 2027, so there is time, but it is one command:
-
-```bash
-/root/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
-  --fullchain-file /opt/anime-portal/certs/fullchain.pem \
-  --key-file /opt/anime-portal/certs/privkey.pem \
-  --reloadcmd "nginx -t && systemctl reload nginx"
-```
+anything today. CI-built images and deploy-on-merge, the largest item here,
+shipped on 2026-11-20; the certificate renewal hook was fixed on the new VPS
+on 2026-11-30, where renewal is now HTTP-01 over webroot and reloads nginx
+rather than restarting the containers.
 
 **Add healthchecks to python-backend and go-search.** `docker compose up -d`
 reports success about a minute before the API can actually serve, because the
@@ -51,8 +41,10 @@ visitors use `https://anime.necromemecon.party` with no port. Two steps:
    redeploys
 
 This replaces the earlier plan of moving the API behind the `:443` SNI stream,
-which would have meant editing a config shared with another service on the
-host. The rule avoids that file entirely.
+which would have meant editing a config shared with the VPN on the same host.
+The rule avoids that file entirely. Confirmed on the new box 2026-11-30:
+`anime.necromemecon.party` is not in the SNI map, so plain `:443` falls
+through to xray and answers 404.
 
 Verify before and after with `curl --resolve` against the origin, so a 522 at
 the edge is not mistaken for a dead API. Confirm Origin Rules are available on
