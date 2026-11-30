@@ -29,7 +29,8 @@ anything that binds a port.**
 
 | Port | Owner | |
 |---|---|---|
-| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | routes by `$ssl_preread_server_name`; do not add an http server here |
+| 80 | nginx, `anime-acme` vhost | the ACME HTTP-01 challenge only; everything else 404s. Nothing else on the box listens here |
+| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | routes by `$ssl_preread_server_name`; do not add an http server here. `anime.necromemecon.party` is **not** in the map, so plain `:443` falls through to xray |
 | 2096 | nginx | shared — the anime vhost is `server_name anime.necromemecon.party`, Marzban's is `montreuilresistance.duckdns.org` |
 | 8444 | nginx | Marzban vhosts — **never bind this** |
 | 8000 | Marzban (python) | **never bind this** |
@@ -187,16 +188,47 @@ Then run **Deploy** once by hand (Actions → Deploy → Run workflow) before
 trusting it on every merge, and copy `deploy.sh` up once so the first run has
 it: `scp deploy.sh root@62.83.137.242:/opt/anime-portal/ && ssh root@62.83.137.242 chmod +x /opt/anime-portal/deploy.sh`.
 
-**TLS** — issued with acme.sh, valid to 16 Feb 2027, renewed by the daily cron
-at 05:17:
+**TLS** — Let's Encrypt via acme.sh, re-issued on the new box 2026-11-30,
+valid to 28 Feb 2027, renewing itself on 29 Dec 2026. acme.sh was already
+installed and registered on this host by the VPN stack, and its existing daily
+cron at 05:17 picks our certificate up too, so there is one scheduler, not two.
+
+The challenge is **HTTP-01 over webroot**, not `--standalone` as on the old
+box:
 
 ```bash
-~/.acme.sh/acme.sh --issue --standalone -d anime.necromemecon.party
+~/.acme.sh/acme.sh --issue -d anime.necromemecon.party -w /var/www/acme --keylength ec-256
 ~/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
   --fullchain-file /opt/anime-portal/certs/fullchain.pem \
   --key-file /opt/anime-portal/certs/privkey.pem \
   --reloadcmd "nginx -t && systemctl reload nginx"
 ```
+
+Three things make that work, and all three are easy to undo by accident:
+
+- `/etc/nginx/sites-enabled/anime-acme` serves `/.well-known/acme-challenge/`
+  from `/var/www/acme` on port 80 for this hostname, and 404s everything else.
+  Delete that vhost and renewal fails silently until the certificate expires.
+- port 80 must stay open in `ufw`, because Let's Encrypt reaches the origin
+  through Cloudflare's proxy on 80
+- `--standalone` cannot be used here: it wants port 80 for itself, and
+  `--nginx` would rewrite a config shared with the VPN
+
+DNS-01 with a Cloudflare API token would avoid the vhost and the open port
+entirely. It was not used because it needs a token stored on the box, and this
+needs nothing.
+
+Check it rather than trusting it — this is the one piece of the stack that
+fails months later and in silence:
+
+```bash
+~/.acme.sh/acme.sh --list                       # Renew column is the date it will act
+echo | openssl s_client -connect 127.0.0.1:2096 \
+  -servername anime.necromemecon.party 2>/dev/null | openssl x509 -noout -dates
+```
+
+Note the second command goes to the origin. Against the public hostname you
+get Cloudflare's edge certificate (`CN=necromemecon.party`), not this one.
 
 **Firewall** — 2096 is already open. `ufw status` to confirm; nothing else
 needs opening, because every service port is loopback.
@@ -265,18 +297,6 @@ docker exec anime_db psql -U postgres -d anime_db -c 'SELECT count(*) FROM chat_
 ---
 
 ## Outstanding
-
-**The cert renewal hook points at the wrong thing.** acme.sh is configured with
-`reloadcmd = cd /opt/anime-portal && docker compose restart`, but nginx serves
-the certificate, not the containers. At renewal nginx would keep the old cert
-until someone reloads it. Fix (needs running on the VPS):
-
-```bash
-/root/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
-  --fullchain-file /opt/anime-portal/certs/fullchain.pem \
-  --key-file /opt/anime-portal/certs/privkey.pem \
-  --reloadcmd "nginx -t && systemctl reload nginx"
-```
 
 **Port 2096 is still in the URL.** The hostname is proxied by Cloudflare, so
 the origin IP is hidden and DDoS protection applies, but the browser still
