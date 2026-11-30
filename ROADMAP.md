@@ -11,13 +11,9 @@ from this list.
 
 ## Explore as a similarity graph
 
-Explore and Browse overlap; the plan is to split them, with Explore becoming a
-layered similarity graph over the embeddings. Findings and plan in
-[GRAPH_ROADMAP.md](GRAPH_ROADMAP.md).
-
-Step one of that work — loading the 3,351 relation edges that `anime.json`
-already carries into the empty `related_anime` table — also fixes
-`/api/anime/{id}/related`, which returns nothing today.
+Built and shipped on 2026-11-25. The plan, and what it got wrong, are in
+[GRAPH_ROADMAP.md](GRAPH_ROADMAP.md). One step of it is still open: the 3D
+renderer and the 2D/3D switch.
 
 ## Phone layout
 

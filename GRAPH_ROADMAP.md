@@ -123,7 +123,12 @@ This removes most of the API surface this feature looked like it needed.
 
 ## The work, in order
 
-### 1. Load the relations that already exist
+**Status on 2026-11-30: steps 1-4 and 6 shipped; step 5 has not been
+started.** What follows is the plan as written on 2026-11-24, with what
+actually happened against each step. Several things the plan assumed turned
+out to be wrong, and they are marked where they were found.
+
+### 1. Load the relations that already exist — done
 
 `ingest_anime.py` parses `relations` from `anime.json` and drops them. Write
 them to `related_anime`, then compute connected components and store a
@@ -132,7 +137,7 @@ them to `related_anime`, then compute connected components and store a
 Also fixes `/api/anime/{id}/related`, which returns nothing today — and which
 is shadowed by a duplicate route in `anime.py` (see ROADMAP.md).
 
-### 2. Precompute the neighbour table
+### 2. Precompute the neighbour table — done
 
 One query builds all 20,000 edges in under a second, so this belongs in
 `ingest_anime.py` beside the vector index:
@@ -147,7 +152,7 @@ CREATE TABLE anime_neighbours (
 Top 8 per title. Rebuilt whenever embeddings change, which the idempotent
 ingest already tracks.
 
-### 3. One endpoint
+### 3. One endpoint — done
 
 ```
 GET /api/graph        all nodes and edges, franchise ids included
@@ -157,47 +162,60 @@ Cacheable, rebuilt only when ingest changes embeddings. Everything else —
 the opening sample, re-centring, expansion — happens in the browser against
 the data it already has. The detail panel reuses `GET /api/anime/{id}`.
 
-### 4. Frontend, 2D first
+### 4. Frontend, 2D first — done
 
 `react-force-graph-2d`, lazy-loaded. Prove the interaction is actually fun
 before paying for three.js.
 
-### 5. Then 3D and the switch
+Two assumptions here were wrong. Colouring by franchise said nothing — 371
+franchises cannot have 12 distinct colours, so two unrelated shows shared a
+red that meant nothing. Colour is genre now, and the franchise of the selected
+title turns white, which is the one grouping worth seeing. And the plan had
+every node carrying a marker to its nearest outside its franchise; drawn for
+all of them at once it was wallpaper, so it is drawn only for the title you
+pick.
+
+### 5. Then 3D and the switch — **not started**
 
 Same data and props. Bands become z-planes. Lazy-load each renderer separately
-so only the selected one downloads.
+so only the selected one downloads. `react-force-graph-3d` is 13.6 MB against
+2D's 1.6 MB, which is why each renderer has to be a separate lazy chunk.
 
-### 6. Move the filters to Browse
+This is the only part of the plan still outstanding.
+
+### 6. Move the filters to Browse — done
 
 Rating, genre, year and studio move out of Explore. Browse already has the
 search box, so it becomes the find-by-criteria surface and Explore becomes pure
 discovery.
 
+It went further than planned: search and filters became one request to
+`/api/search`, which already took genre, year and studio. `q` is optional now
+and rating was added, so Browse stopped downloading 2,500 titles to sift them
+in the browser. `Explore.jsx` was deleted with its page.
+
 ---
 
 ## Still open
 
-**What exactly does a re-centre keep?** Dropping all 120 nodes and drawing a
-fresh set is disorienting; keeping the clicked node and its path in place costs
-layout stability but preserves the sense of having travelled. Worth trying both
-— it is the difference between a map and a slideshow.
+**Only 8 neighbours are stored per title.** For a large franchise nearly all
+of them are the franchise itself, so after excluding it the "closest by plot"
+list runs short — Naruto: Shippuden has none at all, and the panel says so.
+Raising `NEIGHBOURS_PER_ANIME` fixes it and grows the graph payload for every
+visitor by roughly half.
 
-**How far should the walk go before it stops being related?** A budget of 120
-reaches past depth 2, where similarity to the centre is already weak. A
-distance cutoff may matter more than a node count.
+**3D and the switch**, step 5 above.
 
-**Render performance is entirely untested.** Every number above is database or
-package size. Nothing has put a node on screen. 73 nodes should be trivial; the
-question is what happens after a few expansions, especially in 3D on a phone.
+Answered by building it:
 
-**Mobile.** The app only just started fitting a phone. A force graph fights
-page scroll for touch gestures and wants big tap targets. The low node count
-helps; the detail panel probably wants to be a bottom sheet. 2D may be the only
-sensible mobile mode.
-
-**Does collapsing hide too much?** Attack on Titan becomes one node. Someone
-looking for a specific season has to expand. Browse's search covers that case,
-but it is worth watching.
+- *What does a re-centre keep?* A constant budget of 120 nodes around the new
+  centre. It reads as travelling rather than as a slideshow.
+- *Render performance.* 120 nodes and ~400 edges are comfortable in 2D on a
+  laptop and on an iPhone 13. Still untested in 3D, which does not exist.
+- *Mobile.* It fits 390px and the panel stacks under the canvas rather than
+  becoming a bottom sheet, which was enough.
+- *Does collapsing hide too much?* No — the search box picks any of the 2,500
+  directly, and a franchise shows up in white once you are near it.
 
 ---
 
