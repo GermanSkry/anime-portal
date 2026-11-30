@@ -10,8 +10,12 @@ Set these once and paste the blocks as they are:
 
 ```bash
 OLD=root@76.13.250.179
-NEW=root@<new-ip>
+NEW=root@62.83.137.242        # v2202611469206569680.hotsrv.de, Debian 13, 2 vCPU, 3.8 GB
 ```
+
+**Status: steps 1-7 and 9 are done (2026-11-30).** The new box is serving the
+whole stack and CI deploys to it. What is left is the DNS switch (step 8) and
+decommissioning (step 10).
 
 ---
 
@@ -35,10 +39,15 @@ copied.
 
 ---
 
-## 1. Audit the new box first
+## 1. Audit the new box first — done
 
-It is shared with other services, so find out what is taken before binding
-anything:
+It is the same Marzban/xray stack that was on the old box, already moved here:
+nginx owns `443` (SNI stream router), `2096` and `8444`, Marzban's Python is on
+`8000`, xray on `8443`. So the anime portal slots in exactly as before — a
+second vhost on `2096`, selected by SNI — and `8010`, `8011`, `5432`, `6379`
+and `9644` were all free. `ufw` already allowed 2096.
+
+Re-run this on any future host before binding anything:
 
 ```bash
 ssh $NEW 'ss -ltnp | grep -v 127.0.0.1; ufw status; docker ps --format "{{.Names}} {{.Ports}}"'
@@ -125,7 +134,8 @@ done
 ```
 
 Expected on 2026-11-30: anime 2501, embeddings 2501, neighbours 20008,
-franchises 1531, chat 4, search 9.
+franchises 1531, trailers 2033, chat 4, search 9. All matched, and both boxes
+return byte-identical JSON for `/api/anime/19/related` and `/similar`.
 
 The HNSW index is in the dump, but confirm it is really there — it has been
 silently missing once before, and without it semantic search falls back to a
@@ -203,7 +213,7 @@ curl -s --resolve anime.necromemecon.party:2096:$NEWIP \
 All four must answer before step 8. The semantic one is the real test: it
 proves pgvector, the embeddings and the model all came across.
 
-## 8. Cut over
+## 8. Cut over — the remaining step
 
 1. Cloudflare → DNS → the `anime` A record → change the IP to the new box.
    Leave it proxied (orange cloud). TTL is Cloudflare's, so this takes effect
