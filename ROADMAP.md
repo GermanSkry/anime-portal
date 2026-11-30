@@ -9,6 +9,12 @@ from this list.
 
 ---
 
+## Explore as a similarity graph
+
+Built and shipped on 2026-11-25. The plan, and what it got wrong, are in
+[GRAPH_ROADMAP.md](GRAPH_ROADMAP.md). One step of it is still open: the 3D
+renderer and the 2D/3D switch.
+
 ## Phone layout
 
 The app has no responsive styling at all. Findings, plan and progress live in
