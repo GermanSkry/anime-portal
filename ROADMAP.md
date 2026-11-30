@@ -27,20 +27,10 @@ The app has no responsive styling at all. Findings, plan and progress live in
 ## Deployment follow-ups
 
 Carried over from the first deployment (2026-11-18). None of these break
-anything today. CI-built images and deploy-on-merge, which were the largest
-item here, shipped on 2026-11-20.
-
-**Fix the certificate renewal hook.** acme.sh is configured with
-`reloadcmd = cd /opt/anime-portal && docker compose restart`, but nginx serves
-the certificate, not the containers. At renewal nginx would keep serving the
-old one. The cert runs to 16 Feb 2027, so there is time, but it is one command:
-
-```bash
-/root/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
-  --fullchain-file /opt/anime-portal/certs/fullchain.pem \
-  --key-file /opt/anime-portal/certs/privkey.pem \
-  --reloadcmd "nginx -t && systemctl reload nginx"
-```
+anything today. CI-built images and deploy-on-merge, the largest item here,
+shipped on 2026-11-20; the certificate renewal hook was fixed on the new VPS
+on 2026-11-30, where renewal is now HTTP-01 over webroot and reloads nginx
+rather than restarting the containers.
 
 **Add healthchecks to python-backend and go-search.** `docker compose up -d`
 reports success about a minute before the API can actually serve, because the
@@ -61,8 +51,10 @@ visitors use `https://anime.necromemecon.party` with no port. Two steps:
    redeploys
 
 This replaces the earlier plan of moving the API behind the `:443` SNI stream,
-which would have meant editing a config shared with another service on the
-host. The rule avoids that file entirely.
+which would have meant editing a config shared with the VPN on the same host.
+The rule avoids that file entirely. Confirmed on the new box 2026-11-30:
+`anime.necromemecon.party` is not in the SNI map, so plain `:443` falls
+through to xray and answers 404.
 
 Verify before and after with `curl --resolve` against the origin, so a 522 at
 the edge is not mistaken for a dead API. Confirm Origin Rules are available on
@@ -83,29 +75,19 @@ a `make` target that fetches and ingests, would close the gap.
 
 ## Catalogue
 
-**Explore loads the whole catalogue to filter it client-side.** ~2 MB, ~680 KB
-over the wire once nginx has gzipped it. `/api/search` already implements every
-filter Explore has — genres, year, studio, and now rating — so moving Explore
-onto it would remove the duplicated filtering logic and the big download in one
-go. It would also need a total count for pagination, which the endpoint does
-not return yet.
+**Browse's rows still draw from the top 100 by rating.** Deliberate — four
+cards a section — but the genre rows are "best of", not a sample. The search
+and the filters below them go to `/api/search` and reach all 2,500.
 
-**499 pages of 5.** `itemsPerPage` is 5, which was fine at 100 results and is
-not at 2,491. Either raise it or lean harder on the filters.
+**No total count for a filtered search.** `/api/search` returns rows, not a
+count, so Browse pages with "Show more" and can only say "24+ results" rather
+than how many there are.
 
 **Stale titles are never removed.** Ingest upserts and does not prune, so a
 title that drops out of AniList's popular 2,500 stays in the database. Safer
 than deleting rows other tables may point at, but the catalogue only grows.
 
-**Browse still draws from the top 100 by rating.** Deliberate — it shows four
-cards per section — but it means the genre rows are "best of", not a sample of
-the catalogue.
-
 ## Duplicate routes
-
-**`/api/anime/{id}/related` is registered twice.** `characters.py` is included
-before `anime.py` in `main.py`, so the characters version wins and the one in
-`anime.py` — a deprecated alias for `/similar` — is unreachable.
 
 **Three implementations of "search anime".** `GET /api/search` (full-text and
 filters over the whole catalogue, what the frontend uses), `GET
@@ -153,11 +135,9 @@ its lite build. Error tracking is worth the weight; the pageview autocapture
 is the part that could be dropped.
 
 
-**Three `set-state-in-effect` warnings.** One in `Chat.jsx` (fetch on mount,
-benign) and two in `Explore.jsx`, where filtered results are derived into
-state. The Explore one is genuinely derivable during render, but rewriting it
-risks the pagination logic. CI is set to `--max-warnings 3`, so a fourth fails
-the build.
+**One `set-state-in-effect` warning.** In `Chat.jsx` — a fetch on mount,
+benign. The two in `Explore.jsx` went with the page itself when Browse took
+over the filters. CI is set to `--max-warnings 1`, so a second fails the build.
 
 **Browse has three genre sections** — Action, Drama, Psychological. Comedy,
 Romance, Sci-Fi and Adventure are all in the data.

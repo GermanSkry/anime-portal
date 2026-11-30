@@ -1,12 +1,14 @@
 # Deployment
 
-Live as of 2026-11-18. Replaces `DEPLOYMENT_GUIDE.md`, `DEPLOYMENT_STATUS.md`
-and `ANIME_PORTAL_VPS_DEPLOYMENT.md`.
+Live as of 2026-11-30, when the stack moved to a new VPS. Replaces
+`DEPLOYMENT_GUIDE.md`, `DEPLOYMENT_STATUS.md` and
+`ANIME_PORTAL_VPS_DEPLOYMENT.md`. The move itself is in
+[MIGRATION.md](MIGRATION.md), which can be deleted once the old box is gone.
 
 | | |
 |---|---|
 | Frontend | <https://anime-portal-gules.vercel.app> (Vercel, auto-deploys on push to `main`) |
-| API | `https://anime.necromemecon.party:2096` (Hostinger VPS, behind Cloudflare) |
+| API | `https://anime.necromemecon.party:2096` (`62.83.137.242`, Debian 13, 2 vCPU / 3.8 GB, behind Cloudflare) |
 | Cost | €5/month, VPS only |
 
 ```
@@ -27,11 +29,21 @@ anything that binds a port.**
 
 | Port | Owner | |
 |---|---|---|
-| 8000 | another service on this host | **never bind this** |
-| 8001, 8443 | another service on this host | **never bind this** |
-| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | do not add an http server here |
-| 2096 | nginx | shared by SNI — the anime vhost is `server_name anime.necromemecon.party` |
+| 80 | nginx, `anime-acme` vhost | the ACME HTTP-01 challenge only; everything else 404s. Nothing else on the box listens here |
+| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | routes by `$ssl_preread_server_name`; do not add an http server here. `anime.necromemecon.party` is **not** in the map, so plain `:443` falls through to xray |
+| 2096 | nginx | shared — the anime vhost is `server_name anime.necromemecon.party`, Marzban's is `montreuilresistance.duckdns.org` |
+| 8444 | nginx | Marzban vhosts — **never bind this** |
+| 8000 | Marzban (python) | **never bind this** |
+| 8001, 8443 | xray | **never bind this** |
+| 10001 | Marzban | **never bind this** |
 | 8010, 8011, 5432, 6379, 9644 | anime portal | bound to `127.0.0.1` only |
+
+Verified on 2026-11-30. The box also runs the VPN stack, so check what is
+listening before binding anything:
+
+```bash
+ss -ltnp | grep -v 127.0.0.1
+```
 
 Enforced in three places: `docker-compose.yml` publishes every port as
 `127.0.0.1:<port>`; `/opt/anime-portal/.env` sets `PORT=8010`; and
@@ -71,7 +83,7 @@ waits for `/health` and fails with container logs if it never answers.
 *Manual fallback*, for when CI is unavailable:
 
 ```bash
-ssh root@76.13.250.179
+ssh root@62.83.137.242
 cd /opt/anime-portal
 git pull --ff-only origin main      # never `git stash -u` here: see Pitfalls
 docker compose build python-backend  # or go-search; `build:` is still defined
@@ -80,7 +92,11 @@ docker compose up -d python-backend go-search
 
 **Data** — ingest runs automatically on merge, but only when a commit touches
 `ingest_anime.py`, `fetch_anime_enhanced.py`, `embeddings.py` or
-`query_terms.py`. It is safe to run often: it upserts on `anilist_id` and only
+`query_terms.py`. A commit to `fetch_anime_enhanced.py` runs a fetch first:
+when the fetcher changes what it asks AniList for, the new field is not in the
+server's `anime.json` at all, and ingesting the old file would write the same
+nulls. That is how trailers stayed empty for weeks — the column, the ingest
+mapping and the iframe were all correct, and the query never asked for them. It is safe to run often: it upserts on `anilist_id` and only
 recomputes an embedding when that title's plot changed, so an unchanged
 catalogue takes seconds rather than minutes, and anime ids stay stable across
 runs.
@@ -132,17 +148,41 @@ Config lives at `/etc/nginx/sites-available/anime-portal`. Secrets are in
 
 ## First-time setup
 
-Already done; recorded so it can be repeated.
+Done; recorded so it can be repeated on a new host. Doing it for real on
+2026-11-30 took about twenty minutes, most of it waiting for the database
+restore and the first image pull — the order below is the order that worked.
 
-**CI deploys — not yet done.** Three steps, all needing access this repository
-does not have:
+**Bringing up a new box, start to finish.** [MIGRATION.md](MIGRATION.md) is the
+long version, with the verification at each step; this is the shape of it:
+
+1. *Audit what is already listening.* This host is shared with the VPN, so
+   `ss -ltnp | grep -v 127.0.0.1` before binding anything. See the ports table
+   above.
+2. *Clone, and place the four things git does not carry* — `.env`,
+   `certs/{fullchain,privkey}.pem`, `backend/data/anime.json` and
+   `.env.production`. Add `certs/`, `.env.production` and `start.sh` to
+   `.git/info/exclude`, so a later `git pull` cannot sweep them.
+3. *Database.* `docker compose up -d postgres`, then restore a `pg_dump -Fc`
+   from the old host. Check the row counts, and that `idx_embeddings_cosine`
+   is there — a missing HNSW index does not fail, it degrades silently.
+4. *Start the rest*, then confirm every published port is `127.0.0.1`.
+5. *nginx vhost*, `nginx -t`, reload. On a shared box, curl the neighbouring
+   vhosts before and after the reload, so a mistake shows up immediately
+   rather than as a VPN complaint tomorrow.
+6. *TLS* and *CI* — both below.
+7. *Prove it with `curl --resolve`* before any DNS change: the real hostname
+   against the new IP exercises the vhost, the certificate and the whole stack
+   without a single user reaching it.
+
+**CI deploys.** Done, and redone on 2026-11-30 for the new box — a deploy key
+is per host, so a move means a new pair, not a copy:
 
 1. *Deploy key.* Generate a pair used for nothing else, and restrict it on the
    server to the one command it needs:
 
    ```bash
-   ssh-keygen -t ed25519 -f ~/.ssh/animevibing_deploy -N '' -C 'github actions deploy'
-   ssh-copy-id -i ~/.ssh/animevibing_deploy.pub root@76.13.250.179
+   ssh-keygen -t ed25519 -f ~/.ssh/animevibing_deploy_new -N '' -C 'github actions deploy'
+   ssh-copy-id -i ~/.ssh/animevibing_deploy_new.pub root@62.83.137.242
    ```
 
    Then on the VPS, prefix that key's line in `~/.ssh/authorized_keys` with:
@@ -159,8 +199,8 @@ does not have:
 
    | name | value |
    |---|---|
-   | `VPS_SSH_KEY` | contents of `~/.ssh/animevibing_deploy` (the private half) |
-   | `VPS_HOST` | `76.13.250.179` |
+   | `VPS_SSH_KEY` | contents of `~/.ssh/animevibing_deploy_new` (the private half), set with `gh secret set VPS_SSH_KEY < file` — pasting it into the web form strips the line breaks and every deploy fails with `error in libcrypto` |
+   | `VPS_HOST` | `62.83.137.242` |
    | `VPS_USER` | `root` |
 
 3. *Package visibility.* The first run creates `anime-portal-backend` and
@@ -169,22 +209,64 @@ does not have:
    or run `docker login ghcr.io` on the VPS with a read:packages token.
 
 Then run **Deploy** once by hand (Actions → Deploy → Run workflow) before
-trusting it on every merge, and copy `deploy.sh` up once so the first run has
-it: `scp deploy.sh root@76.13.250.179:/opt/anime-portal/ && ssh root@76.13.250.179 chmod +x /opt/anime-portal/deploy.sh`.
+trusting it on every merge. `deploy.sh` comes with the clone, so it only needs
+`chmod +x`; copy it up separately only if the box has no checkout yet.
 
-**TLS** — issued with acme.sh, valid to 16 Feb 2027, renewed by the daily cron
-at 05:17:
+Two checks that the forced command is really in place, both worth doing
+because a mistake here is a key that can open a shell:
 
 ```bash
-~/.acme.sh/acme.sh --issue --standalone -d anime.necromemecon.party
+ssh -i ~/.ssh/animevibing_deploy_new root@62.83.137.242 'id'   # runs the deploy, not id
+gh secret list                                                  # VPS_HOST, VPS_SSH_KEY, VPS_USER
+```
+
+**TLS** — Let's Encrypt via acme.sh, re-issued on the new box 2026-11-30,
+valid to 28 Feb 2027, renewing itself on 29 Dec 2026. acme.sh was already
+installed and registered on this host by the VPN stack, and its existing daily
+cron at 05:17 picks our certificate up too, so there is one scheduler, not two.
+
+The challenge is **HTTP-01 over webroot**, not `--standalone` as on the old
+box:
+
+```bash
+~/.acme.sh/acme.sh --issue -d anime.necromemecon.party -w /var/www/acme --keylength ec-256
 ~/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
   --fullchain-file /opt/anime-portal/certs/fullchain.pem \
   --key-file /opt/anime-portal/certs/privkey.pem \
   --reloadcmd "nginx -t && systemctl reload nginx"
 ```
 
-**Firewall** — 2096 is already open. `ufw status` to confirm; nothing else
-needs opening, because every service port is loopback.
+Three things make that work, and all three are easy to undo by accident:
+
+- `/etc/nginx/sites-enabled/anime-acme` serves `/.well-known/acme-challenge/`
+  from `/var/www/acme` on port 80 for this hostname, and 404s everything else.
+  Delete that vhost and renewal fails silently until the certificate expires.
+- port 80 must stay open in `ufw`, because Let's Encrypt reaches the origin
+  through Cloudflare's proxy on 80
+- `--standalone` cannot be used here: it wants port 80 for itself, and
+  `--nginx` would rewrite a config shared with the VPN
+
+DNS-01 with a Cloudflare API token would avoid the vhost and the open port
+entirely. It was not used because it needs a token stored on the box, and this
+needs nothing.
+
+Check it rather than trusting it — this is the one piece of the stack that
+fails months later and in silence:
+
+```bash
+~/.acme.sh/acme.sh --list                       # Renew column is the date it will act
+echo | openssl s_client -connect 127.0.0.1:2096 \
+  -servername anime.necromemecon.party 2>/dev/null | openssl x509 -noout -dates
+```
+
+Note the second command goes to the origin. Against the public hostname you
+get Cloudflare's edge certificate (`CN=necromemecon.party`), not this one.
+
+**Firewall** — `ufw status` to confirm. Two ports matter: **2096**, which
+serves the API, and **80**, which Let's Encrypt reaches through Cloudflare for
+the renewal challenge. Nothing else needs opening, because every service port
+is loopback. Closing 80 does not break the site — it breaks the renewal, three
+months later and in silence.
 
 **Vercel** — project `necromemecon/anime-portal`, connected to the GitHub repo,
 root directory `frontend`. No environment variables are set in the dashboard;
@@ -250,18 +332,6 @@ docker exec anime_db psql -U postgres -d anime_db -c 'SELECT count(*) FROM chat_
 ---
 
 ## Outstanding
-
-**The cert renewal hook points at the wrong thing.** acme.sh is configured with
-`reloadcmd = cd /opt/anime-portal && docker compose restart`, but nginx serves
-the certificate, not the containers. At renewal nginx would keep the old cert
-until someone reloads it. Fix (needs running on the VPS):
-
-```bash
-/root/.acme.sh/acme.sh --install-cert -d anime.necromemecon.party --ecc \
-  --fullchain-file /opt/anime-portal/certs/fullchain.pem \
-  --key-file /opt/anime-portal/certs/privkey.pem \
-  --reloadcmd "nginx -t && systemctl reload nginx"
-```
 
 **Port 2096 is still in the URL.** The hostname is proxied by Cloudflare, so
 the origin IP is hidden and DDoS protection applies, but the browser still
