@@ -13,9 +13,10 @@ OLD=root@76.13.250.179
 NEW=root@62.83.137.242        # v2202611469206569680.hotsrv.de, Debian 13, 2 vCPU, 3.8 GB
 ```
 
-**Status: steps 1-7 and 9 are done (2026-11-30).** The new box is serving the
-whole stack and CI deploys to it. What is left is the DNS switch (step 8) and
-decommissioning (step 10).
+**Status: done except decommissioning (2026-11-30).** DNS switched at 15:35;
+the public URL, the Vercel frontend, semantic search, the graph and a chat
+round trip were all verified against the new box afterwards. Only step 10 is
+left, and it should wait a day or two.
 
 ---
 
@@ -213,7 +214,7 @@ curl -s --resolve anime.necromemecon.party:2096:$NEWIP \
 All four must answer before step 8. The semantic one is the real test: it
 proves pgvector, the embeddings and the model all came across.
 
-## 8. Cut over — the remaining step
+## 8. Cut over — done
 
 1. Cloudflare → DNS → the `anime` A record → change the IP to the new box.
    Leave it proxied (orange cloud). TTL is Cloudflare's, so this takes effect
