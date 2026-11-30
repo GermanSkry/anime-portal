@@ -1,12 +1,14 @@
 # Deployment
 
-Live as of 2026-11-18. Replaces `DEPLOYMENT_GUIDE.md`, `DEPLOYMENT_STATUS.md`
-and `ANIME_PORTAL_VPS_DEPLOYMENT.md`.
+Live as of 2026-11-30, when the stack moved to a new VPS. Replaces
+`DEPLOYMENT_GUIDE.md`, `DEPLOYMENT_STATUS.md` and
+`ANIME_PORTAL_VPS_DEPLOYMENT.md`. The move itself is in
+[MIGRATION.md](MIGRATION.md), which can be deleted once the old box is gone.
 
 | | |
 |---|---|
 | Frontend | <https://anime-portal-gules.vercel.app> (Vercel, auto-deploys on push to `main`) |
-| API | `https://anime.necromemecon.party:2096` (Hostinger VPS, behind Cloudflare) |
+| API | `https://anime.necromemecon.party:2096` (`62.83.137.242`, Debian 13, 2 vCPU / 3.8 GB, behind Cloudflare) |
 | Cost | €5/month, VPS only |
 
 ```
@@ -27,11 +29,20 @@ anything that binds a port.**
 
 | Port | Owner | |
 |---|---|---|
-| 8000 | another service on this host | **never bind this** |
-| 8001, 8443 | another service on this host | **never bind this** |
-| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | do not add an http server here |
-| 2096 | nginx | shared by SNI — the anime vhost is `server_name anime.necromemecon.party` |
+| 443 | SNI stream router (`/etc/nginx/stream.d/443.conf`) | routes by `$ssl_preread_server_name`; do not add an http server here |
+| 2096 | nginx | shared — the anime vhost is `server_name anime.necromemecon.party`, Marzban's is `montreuilresistance.duckdns.org` |
+| 8444 | nginx | Marzban vhosts — **never bind this** |
+| 8000 | Marzban (python) | **never bind this** |
+| 8001, 8443 | xray | **never bind this** |
+| 10001 | Marzban | **never bind this** |
 | 8010, 8011, 5432, 6379, 9644 | anime portal | bound to `127.0.0.1` only |
+
+Verified on 2026-11-30. The box also runs the VPN stack, so check what is
+listening before binding anything:
+
+```bash
+ss -ltnp | grep -v 127.0.0.1
+```
 
 Enforced in three places: `docker-compose.yml` publishes every port as
 `127.0.0.1:<port>`; `/opt/anime-portal/.env` sets `PORT=8010`; and
@@ -71,7 +82,7 @@ waits for `/health` and fails with container logs if it never answers.
 *Manual fallback*, for when CI is unavailable:
 
 ```bash
-ssh root@76.13.250.179
+ssh root@62.83.137.242
 cd /opt/anime-portal
 git pull --ff-only origin main      # never `git stash -u` here: see Pitfalls
 docker compose build python-backend  # or go-search; `build:` is still defined
@@ -146,7 +157,7 @@ does not have:
 
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/animevibing_deploy -N '' -C 'github actions deploy'
-   ssh-copy-id -i ~/.ssh/animevibing_deploy.pub root@76.13.250.179
+   ssh-copy-id -i ~/.ssh/animevibing_deploy.pub root@62.83.137.242
    ```
 
    Then on the VPS, prefix that key's line in `~/.ssh/authorized_keys` with:
@@ -164,7 +175,7 @@ does not have:
    | name | value |
    |---|---|
    | `VPS_SSH_KEY` | contents of `~/.ssh/animevibing_deploy` (the private half) |
-   | `VPS_HOST` | `76.13.250.179` |
+   | `VPS_HOST` | `62.83.137.242` |
    | `VPS_USER` | `root` |
 
 3. *Package visibility.* The first run creates `anime-portal-backend` and
@@ -174,7 +185,7 @@ does not have:
 
 Then run **Deploy** once by hand (Actions → Deploy → Run workflow) before
 trusting it on every merge, and copy `deploy.sh` up once so the first run has
-it: `scp deploy.sh root@76.13.250.179:/opt/anime-portal/ && ssh root@76.13.250.179 chmod +x /opt/anime-portal/deploy.sh`.
+it: `scp deploy.sh root@62.83.137.242:/opt/anime-portal/ && ssh root@62.83.137.242 chmod +x /opt/anime-portal/deploy.sh`.
 
 **TLS** — issued with acme.sh, valid to 16 Feb 2027, renewed by the daily cron
 at 05:17:
